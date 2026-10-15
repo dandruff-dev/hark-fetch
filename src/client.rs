@@ -1,0 +1,301 @@
+use reqwest::Client;
+use std::path::{Path, PathBuf};
+use tokio::io::AsyncWriteExt;
+
+use crate::innertube::InnerTube;
+use crate::matching::select_best_match;
+use crate::models::{StreamInfo, YouTubeSong};
+use crate::tagger::tag_m4a_file;
+
+#[derive(Clone)]
+pub struct YouTubeMusicClient {
+    client: Client,
+    innertube: InnerTube,
+}
+
+impl Default for YouTubeMusicClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl YouTubeMusicClient {
+    pub fn new() -> Self {
+        let client = Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .build()
+            .unwrap_or_default();
+        let innertube = InnerTube::new(client.clone());
+        Self { client, innertube }
+    }
+
+    /// Searches YouTube Music catalog and returns up to `limit` candidates.
+    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<YouTubeSong>, String> {
+        self.innertube.search_songs(query, limit).await
+    }
+
+    /// Finds the best matching song in the catalog using candidate similarity scoring.
+    pub async fn find_best_match(&self, title: &str, artist: &str) -> Result<YouTubeSong, String> {
+        let query = format!("{} {}", title, artist);
+        let candidates = self.search(&query, 10).await?;
+
+        select_best_match(candidates, title, artist)
+            .ok_or_else(|| format!("No matching track found for '{} - {}'", title, artist))
+    }
+
+    /// Fetches song information directly by YouTube video ID.
+    pub async fn get_song_by_id(&self, video_id: &str) -> Result<YouTubeSong, String> {
+        // Query search with exact video ID or title
+        let results = self.search(video_id, 5).await?;
+        if let Some(song) = results.into_iter().find(|s| s.id == video_id) {
+            return Ok(song);
+        }
+
+        // Fallback default placeholder if search didn't index video ID directly
+        Ok(YouTubeSong {
+            id: video_id.to_string(),
+            title: format!("YouTube Track ({})", video_id),
+            artist: "YouTube Artist".to_string(),
+            album: None,
+            year: None,
+            duration: None,
+            thumbnail: Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id)),
+        })
+    }
+
+    /// Resolves the direct audio stream URL with bitrate and container format.
+    pub async fn get_stream_url(&self, song: &YouTubeSong) -> Result<StreamInfo, String> {
+        self.innertube.get_stream_url(&song.id).await
+    }
+
+    /// Downloads and tags a song atomically into `download_dir`.
+    pub async fn download_song(
+        &self,
+        song: &YouTubeSong,
+        download_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let stream_info = self.get_stream_url(song).await?;
+
+        tokio::fs::create_dir_all(download_dir).await.map_err(|e| {
+            format!(
+                "Failed to create download dir {}: {}",
+                download_dir.display(),
+                e
+            )
+        })?;
+
+        let clean_t = song.clean_title();
+        let clean_a = song.clean_artist();
+
+        let safe_title = clean_t.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let safe_artist = clean_a.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let extension = if stream_info.format == "webm" {
+            "webm"
+        } else {
+            "m4a"
+        };
+        let filename = format!("{} - {}.{}", safe_title, safe_artist, extension);
+        let part_filename = format!("{}.part", filename);
+
+        let final_path = download_dir.join(&filename);
+        let part_path = download_dir.join(&part_filename);
+
+        // Determine total content length via quick Content-Range query (inspired by BloomeeTunes)
+        let mut total_length: Option<u64> = None;
+        let test_resp = self
+            .client
+            .get(&stream_info.url)
+            .header("User-Agent", &stream_info.user_agent)
+            .header("Range", "bytes=0-0")
+            .send()
+            .await;
+
+        if let Ok(resp) = test_resp {
+            if let Some(cr) = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+            {
+                if let Some((_, total_str)) = cr.split_once('/') {
+                    total_length = total_str.trim().parse::<u64>().ok();
+                }
+            }
+        }
+
+        let mut file = tokio::fs::File::create(&part_path)
+            .await
+            .map_err(|e| format!("Failed to create temp file {}: {e}", part_path.display()))?;
+
+        if let Some(total_bytes) = total_length {
+            const CHUNK_SIZE: u64 = 512 * 1024; // 512 KB chunks for high throughput and zero throttling
+            let mut start: u64 = 0;
+            while start < total_bytes {
+                let end = (start + CHUNK_SIZE - 1).min(total_bytes - 1);
+                let range_hdr = format!("bytes={}-{}", start, end);
+                let resp = self
+                    .client
+                    .get(&stream_info.url)
+                    .header("User-Agent", &stream_info.user_agent)
+                    .header("Range", &range_hdr)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Download chunk request failed: {e}"))?;
+
+                if !resp.status().is_success() && resp.status().as_u16() != 206 {
+                    return Err(format!("Stream CDN returned HTTP {}", resp.status()));
+                }
+
+                let chunk_bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Failed to read chunk bytes: {e}"))?;
+
+                file.write_all(&chunk_bytes)
+                    .await
+                    .map_err(|e| format!("Failed to write chunk: {e}"))?;
+
+                start = end + 1;
+            }
+        } else {
+            // Fallback to streaming download if Content-Range is not available
+            let resp = self
+                .client
+                .get(&stream_info.url)
+                .header("User-Agent", &stream_info.user_agent)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to fetch stream: {e}"))?;
+
+            if !resp.status().is_success() && resp.status().as_u16() != 206 {
+                return Err(format!("Stream CDN returned HTTP {}", resp.status()));
+            }
+
+            let mut resp = resp;
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Download stream error: {e}"))?
+            {
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("Failed to write chunk: {e}"))?;
+            }
+        }
+
+        file.flush()
+            .await
+            .map_err(|e| format!("Failed to flush temp file: {e}"))?;
+        drop(file);
+
+        // Fetch Cover Art (High-Res)
+        let mut cover_bytes = None;
+        if let Some(hq_cover_url) = song.high_res_cover_url() {
+            if let Ok(resp) = self.client.get(&hq_cover_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes().await {
+                        cover_bytes = Some(bytes.to_vec());
+                    }
+                }
+            }
+        }
+
+        // Apply metadata tags to .part file for m4a files
+        if extension == "m4a" {
+            tag_m4a_file(&part_path, song, cover_bytes.as_deref())
+                .map_err(|e| format!("Tagging failed for {}: {e}", part_path.display()))?;
+        }
+
+        // Atomically rename .part to final destination
+        tokio::fs::rename(&part_path, &final_path)
+            .await
+            .map_err(|e| {
+                format!(
+                    "Failed to rename {} to {}: {e}",
+                    part_path.display(),
+                    final_path.display()
+                )
+            })?;
+
+        Ok(final_path)
+    }
+
+    /// Fast lookup: checks if matching file is already cached; if not, downloads and tags.
+    pub async fn ensure_song(
+        &self,
+        title: &str,
+        artist: &str,
+        download_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let search_t = title.trim().to_lowercase();
+        if let Ok(mut entries) = tokio::fs::read_dir(download_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext == "m4a" || ext == "webm" || ext == "opus" {
+                    if let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if file_stem.to_lowercase().contains(&search_t) {
+                            return Ok(path);
+                        }
+                    }
+                }
+            }
+        }
+
+        let song = self.find_best_match(title, artist).await?;
+        self.download_song(&song, download_dir).await
+    }
+
+    /// Fast lookup by video ID: checks if cached, else downloads by song ID.
+    pub async fn ensure_song_by_id(
+        &self,
+        video_id: &str,
+        download_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let song = self.get_song_by_id(video_id).await?;
+        self.ensure_song(&song.title, &song.artist, download_dir)
+            .await
+    }
+
+    /// Dispatches the track to the user's default player (MPD / mpc), falling back to xdg-open.
+    pub async fn play_in_default_player(&self, path: &Path) -> Result<String, String> {
+        if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
+            let rel_path = format!("ShazamLive/{}", file_name);
+
+            let _ = tokio::process::Command::new("mpc")
+                .args(["update", "--wait", "ShazamLive"])
+                .status()
+                .await;
+
+            let insert_ok = tokio::process::Command::new("mpc")
+                .args(["insert", &rel_path])
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if insert_ok {
+                let _ = tokio::process::Command::new("mpc")
+                    .arg("next")
+                    .status()
+                    .await;
+                return Ok(format!("Sent to default player (MPD): {}", rel_path));
+            }
+        }
+
+        let _ = tokio::process::Command::new("xdg-open")
+            .arg(path)
+            .status()
+            .await;
+        Ok(format!("Sent to default player: {}", path.display()))
+    }
+
+    /// Resolves the XDG Music directory following freedesktop.org specification ($XDG_MUSIC_DIR/ShazamLive).
+    pub fn get_music_dir() -> PathBuf {
+        dirs::audio_dir()
+            .unwrap_or_else(|| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+                PathBuf::from(home).join("Music")
+            })
+            .join("ShazamLive")
+    }
+}
