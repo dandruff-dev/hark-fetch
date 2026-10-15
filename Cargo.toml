@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.88"
 description = "YouTube Music search, stream and download library and command-line tool"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/faulter/youtube-music"
+repository = "https://github.com/omsingh02/youtube-music"
 readme = "README.md"
 publish = false
 
