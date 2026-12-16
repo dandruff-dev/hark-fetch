@@ -26,6 +26,11 @@ fn cached_path(song: &YouTubeSong, dir: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// `path` as MPD names it: relative to the music directory.
+fn mpd_uri<'a>(path: &'a Path, music_root: &Path) -> Option<&'a str> {
+    path.strip_prefix(music_root).ok()?.to_str()
+}
+
 #[derive(Clone)]
 pub struct YouTubeMusicClient {
     client: Client,
@@ -267,16 +272,15 @@ impl YouTubeMusicClient {
 
     /// Dispatches the track to the user's default player (MPD / mpc), falling back to xdg-open.
     pub async fn play_in_default_player(&self, path: &Path) -> Result<String, String> {
-        if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
-            let rel_path = format!("ShazamLive/{}", file_name);
-
+        // MPD names files relative to its music directory, assumed to be the XDG music directory.
+        if let Some(uri) = mpd_uri(path, &Self::music_root()) {
             let _ = tokio::process::Command::new("mpc")
-                .args(["update", "--wait", "ShazamLive"])
+                .args(["update", "--wait", uri])
                 .status()
                 .await;
 
             let insert_ok = tokio::process::Command::new("mpc")
-                .args(["insert", &rel_path])
+                .args(["insert", uri])
                 .status()
                 .await
                 .map(|s| s.success())
@@ -287,7 +291,7 @@ impl YouTubeMusicClient {
                     .arg("next")
                     .status()
                     .await;
-                return Ok(format!("Sent to default player (MPD): {}", rel_path));
+                return Ok(format!("Sent to default player (MPD): {}", uri));
             }
         }
 
@@ -306,14 +310,16 @@ impl YouTubeMusicClient {
         }
     }
 
-    /// Resolves the XDG Music directory following freedesktop.org specification ($XDG_MUSIC_DIR/ShazamLive).
+    /// The default download directory: `ShazamLive` inside the XDG music directory.
     pub fn get_music_dir() -> PathBuf {
-        dirs::audio_dir()
-            .unwrap_or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-                PathBuf::from(home).join("Music")
-            })
-            .join("ShazamLive")
+        Self::music_root().join("ShazamLive")
+    }
+
+    fn music_root() -> PathBuf {
+        dirs::audio_dir().unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+            PathBuf::from(home).join("Music")
+        })
     }
 }
 
@@ -325,6 +331,16 @@ mod tests {
     fn file_stem_replaces_path_and_reserved_characters() {
         let song = YouTubeSong::new("id", "A/B: C?", "D|E");
         assert_eq!(file_stem(&song), "A_B_ C_ - D_E");
+    }
+
+    #[test]
+    fn mpd_uri_is_relative_to_the_music_directory() {
+        let root = Path::new("/home/u/Music");
+        assert_eq!(
+            mpd_uri(Path::new("/home/u/Music/Other/a.m4a"), root),
+            Some("Other/a.m4a")
+        );
+        assert_eq!(mpd_uri(Path::new("/srv/a.m4a"), root), None);
     }
 
     #[test]
