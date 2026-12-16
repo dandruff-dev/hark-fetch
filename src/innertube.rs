@@ -453,13 +453,39 @@ fn is_year(s: &str) -> bool {
 }
 
 fn extract_sts(html: &str) -> Option<u64> {
-    let re = regex::Regex::new(r#""STS":\s*(\d+)"#).ok()?;
-    let cap = re.captures(html)?;
-    cap.get(1)?.as_str().parse::<u64>().ok()
+    html.match_indices("\"STS\":").find_map(|(i, key)| {
+        let rest = html[i + key.len()..].trim_start();
+        rest[..rest.bytes().take_while(u8::is_ascii_digit).count()]
+            .parse()
+            .ok()
+    })
 }
 
 fn extract_visitor_data(html: &str) -> Option<String> {
-    let re = regex::Regex::new(r#""visitorData":\s*"([^"]+)""#).ok()?;
-    let cap = re.captures(html)?;
-    Some(cap.get(1)?.as_str().to_string())
+    html.match_indices("\"visitorData\":").find_map(|(i, key)| {
+        let rest = html[i + key.len()..].trim_start().strip_prefix('"')?;
+        let end = rest.find('"').filter(|&n| n > 0)?;
+        Some(rest[..end].to_string())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_sts_and_visitor_data_from_a_watch_page() {
+        let html = r#"{"STS": 20740,"x":1,"visitorData":  "CgtBYkN4"}"#;
+        assert_eq!(extract_sts(html), Some(20740));
+        assert_eq!(extract_visitor_data(html), Some("CgtBYkN4".to_string()));
+    }
+
+    #[test]
+    fn skips_keys_without_a_usable_value() {
+        let html = r#""STS":"x","STS":7,"visitorData":"","visitorData":"id""#;
+        assert_eq!(extract_sts(html), Some(7));
+        assert_eq!(extract_visitor_data(html), Some("id".to_string()));
+        assert_eq!(extract_sts("no keys"), None);
+        assert_eq!(extract_visitor_data("no keys"), None);
+    }
 }
