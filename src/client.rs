@@ -7,6 +7,16 @@ use crate::matching::select_best_match;
 use crate::models::{StreamInfo, YouTubeSong};
 use crate::tagger::tag_m4a_file;
 
+/// File name, without extension, that `download_song` writes for `song`.
+fn file_stem(song: &YouTubeSong) -> String {
+    let safe = |s: String| s.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    format!(
+        "{} - {}",
+        safe(song.clean_title()),
+        safe(song.clean_artist())
+    )
+}
+
 #[derive(Clone)]
 pub struct YouTubeMusicClient {
     client: Client,
@@ -84,17 +94,12 @@ impl YouTubeMusicClient {
             )
         })?;
 
-        let clean_t = song.clean_title();
-        let clean_a = song.clean_artist();
-
-        let safe_title = clean_t.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
-        let safe_artist = clean_a.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
         let extension = if stream_info.format == "webm" {
             "webm"
         } else {
             "m4a"
         };
-        let filename = format!("{} - {}.{}", safe_title, safe_artist, extension);
+        let filename = format!("{}.{}", file_stem(song), extension);
         let part_filename = format!("{}.part", filename);
 
         let final_path = download_dir.join(&filename);
@@ -297,5 +302,16 @@ impl YouTubeMusicClient {
                 PathBuf::from(home).join("Music")
             })
             .join("ShazamLive")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_stem_replaces_path_and_reserved_characters() {
+        let song = YouTubeSong::new("id", "A/B: C?", "D|E");
+        assert_eq!(file_stem(&song), "A_B_ C_ - D_E");
     }
 }
