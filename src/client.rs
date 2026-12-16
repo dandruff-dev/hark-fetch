@@ -17,6 +17,15 @@ fn file_stem(song: &YouTubeSong) -> String {
     )
 }
 
+/// The file `download_song` already wrote for `song` in `dir`, if any.
+fn cached_path(song: &YouTubeSong, dir: &Path) -> Option<PathBuf> {
+    let stem = file_stem(song);
+    ["m4a", "webm"]
+        .iter()
+        .map(|ext| dir.join(format!("{stem}.{ext}")))
+        .find(|path| path.is_file())
+}
+
 #[derive(Clone)]
 pub struct YouTubeMusicClient {
     client: Client,
@@ -224,41 +233,36 @@ impl YouTubeMusicClient {
         Ok(final_path)
     }
 
-    /// Fast lookup: checks if matching file is already cached; if not, downloads and tags.
+    /// Returns the file for the best match of `title` and `artist`, downloading it if missing.
     pub async fn ensure_song(
         &self,
         title: &str,
         artist: &str,
         download_dir: &Path,
     ) -> Result<PathBuf, String> {
-        let search_t = title.trim().to_lowercase();
-        if let Ok(mut entries) = tokio::fs::read_dir(download_dir).await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let path = entry.path();
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if ext == "m4a" || ext == "webm" || ext == "opus" {
-                    if let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        if file_stem.to_lowercase().contains(&search_t) {
-                            return Ok(path);
-                        }
-                    }
-                }
-            }
-        }
-
         let song = self.find_best_match(title, artist).await?;
-        self.download_song(&song, download_dir).await
+        self.ensure_downloaded(&song, download_dir).await
     }
 
-    /// Fast lookup by video ID: checks if cached, else downloads by song ID.
+    /// Returns the file for `video_id`, downloading it if missing.
     pub async fn ensure_song_by_id(
         &self,
         video_id: &str,
         download_dir: &Path,
     ) -> Result<PathBuf, String> {
         let song = self.get_song_by_id(video_id).await?;
-        self.ensure_song(&song.title, &song.artist, download_dir)
-            .await
+        self.ensure_downloaded(&song, download_dir).await
+    }
+
+    async fn ensure_downloaded(
+        &self,
+        song: &YouTubeSong,
+        download_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        match cached_path(song, download_dir) {
+            Some(path) => Ok(path),
+            None => self.download_song(song, download_dir).await,
+        }
     }
 
     /// Dispatches the track to the user's default player (MPD / mpc), falling back to xdg-open.
@@ -313,5 +317,21 @@ mod tests {
     fn file_stem_replaces_path_and_reserved_characters() {
         let song = YouTubeSong::new("id", "A/B: C?", "D|E");
         assert_eq!(file_stem(&song), "A_B_ C_ - D_E");
+    }
+
+    #[test]
+    fn cache_hit_needs_the_exact_title_and_artist() {
+        let dir = std::env::temp_dir().join(format!("ytmusic_cache_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Glovelove - Other Artist.m4a"), b"x").unwrap();
+        let song = YouTubeSong::new("id", "Love", "Someone Else");
+        assert_eq!(cached_path(&song, &dir), None);
+
+        std::fs::write(dir.join("Love - Someone Else.webm"), b"x").unwrap();
+        assert_eq!(
+            cached_path(&song, &dir),
+            Some(dir.join("Love - Someone Else.webm"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
