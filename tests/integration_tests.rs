@@ -60,3 +60,18 @@ fn errors_print_as_plain_text_and_exit_1() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.starts_with("error: hark is not running"), "{stderr}");
 }
+
+#[tokio::test]
+async fn play_fails_when_no_player_is_installed() {
+    let empty_path = std::env::temp_dir().join(format!("ytmusic_nopath_{}", std::process::id()));
+    std::fs::create_dir_all(&empty_path).unwrap();
+    std::env::set_var("PATH", &empty_path);
+
+    let result = YouTubeMusicClient::new()
+        .play_in_default_player(&empty_path.join("Wavy - Karan Aujla.m4a"))
+        .await;
+    let _ = std::fs::remove_dir_all(&empty_path);
+
+    let err = result.unwrap_err();
+    assert!(err.contains("mpc") && err.contains("xdg-open"), "{err}");
+}

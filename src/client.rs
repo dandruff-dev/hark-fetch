@@ -291,11 +291,19 @@ impl YouTubeMusicClient {
             }
         }
 
-        let _ = tokio::process::Command::new("xdg-open")
+        let opened = tokio::process::Command::new("xdg-open")
             .arg(path)
             .status()
             .await;
-        Ok(format!("Sent to default player: {}", path.display()))
+        match opened {
+            Ok(status) if status.success() => {
+                Ok(format!("Sent to default player: {}", path.display()))
+            }
+            _ => Err(format!(
+                "no player started: install mpc (for MPD) or xdg-open (xdg-utils), or open {} yourself",
+                path.display()
+            )),
+        }
     }
 
     /// Resolves the XDG Music directory following freedesktop.org specification ($XDG_MUSIC_DIR/ShazamLive).
