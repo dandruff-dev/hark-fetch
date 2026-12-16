@@ -1,7 +1,7 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use youtube_music::{YouTubeMusicClient, YouTubeSong};
+use youtube_music::{StreamInfo, YouTubeMusicClient, YouTubeSong};
 
 #[derive(Parser)]
 #[command(
@@ -123,6 +123,19 @@ fn current_from_file(runtime: &Path) -> Result<(String, String), String> {
     parse_current(&text).ok_or_else(|| "hark has not identified a song yet".to_string())
 }
 
+/// Plays the stream in mpv and returns mpv's exit code.
+fn play_in_mpv(info: &StreamInfo) -> Result<i32, String> {
+    let header_arg = format!("--http-header-fields=User-Agent: {}", info.user_agent);
+    let status = Command::new("mpv")
+        .args(["--no-video", "--volume=85", &header_arg])
+        .arg(&info.url)
+        .status()
+        .map_err(|e| {
+            format!("cannot start mpv ({e}); install it, or open the URL from `stream-url` in any player")
+        })?;
+    Ok(status.code().unwrap_or(0))
+}
+
 fn playerctl(key: &str) -> Option<String> {
     let output = Command::new("playerctl")
         .args(["-p", "hark", "metadata", key])
@@ -200,12 +213,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 song.clean_artist()
             );
 
-            let header_arg = format!("--http-header-fields=User-Agent: {}", info.user_agent);
-            let status = Command::new("mpv")
-                .args(["--no-video", "--volume=85", &header_arg])
-                .arg(&info.url)
-                .status()?;
-            std::process::exit(status.code().unwrap_or(0));
+            std::process::exit(play_in_mpv(&info)?);
         }
         Commands::Download { track, out } => {
             let target = track.resolve()?;
@@ -273,6 +281,24 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(runtime);
+    }
+
+    #[test]
+    fn missing_mpv_error_names_mpv() {
+        let empty_path = std::env::temp_dir().join(format!("ytmusic_nompv_{}", std::process::id()));
+        std::fs::create_dir_all(&empty_path).unwrap();
+        std::env::set_var("PATH", &empty_path);
+        let info = StreamInfo {
+            url: "http://localhost/a".into(),
+            bitrate_kbps: 128,
+            format: "m4a".into(),
+            itag: 140,
+            user_agent: "test".into(),
+        };
+
+        let err = play_in_mpv(&info).unwrap_err();
+        let _ = std::fs::remove_dir_all(&empty_path);
+        assert!(err.starts_with("cannot start mpv"), "{err}");
     }
 
     #[test]
