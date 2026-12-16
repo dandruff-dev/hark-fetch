@@ -41,3 +41,22 @@ async fn test_live_search_and_stream_resolution() {
     assert!(stream_info.url.starts_with("http"));
     assert!(stream_info.bitrate_kbps >= 48);
 }
+
+#[test]
+fn errors_print_as_plain_text_and_exit_1() {
+    let tmp = std::env::temp_dir().join(format!("ytmusic_cli_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_youtube-music"))
+        .args(["stream-url", "--current"])
+        .env_clear()
+        .env("PATH", &tmp)
+        .env("HOME", &tmp)
+        .env("XDG_RUNTIME_DIR", &tmp)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("error: hark is not running"), "{stderr}");
+}
