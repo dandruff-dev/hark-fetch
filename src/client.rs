@@ -146,7 +146,7 @@ impl YouTubeMusicClient {
             .map_err(|e| format!("Failed to create temp file {}: {e}", part_path.display()))?;
 
         if let Some(total_bytes) = total_length {
-            const CHUNK_SIZE: u64 = 512 * 1024; // 512 KB chunks for high throughput and zero throttling
+            const CHUNK_SIZE: u64 = 512 * 1024; // Unmeasured. yt-dlp uses 10 MiB (CHUNK_SIZE in extractor/youtube/_video.py).
             let mut start: u64 = 0;
             while start < total_bytes {
                 let end = (start + CHUNK_SIZE - 1).min(total_bytes - 1);

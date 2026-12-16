@@ -101,7 +101,7 @@ pub struct StreamInfo {
     pub user_agent: String,
 }
 
-/// Robust HTML entity decoder for strings (e.g. &quot;, &#039;, &amp;)
+/// Decodes the common HTML entities (&quot;, &#039;, &amp;, ...) and trims the result.
 pub fn unescape_html(input: &str) -> String {
     input
         .replace("&amp;", "&")

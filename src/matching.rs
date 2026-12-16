@@ -1,6 +1,6 @@
 use crate::models::YouTubeSong;
 
-/// Folds common Latin diacritics / accents to canonical ASCII for robust matching (inspired by Musify).
+/// Folds common Latin accents to ASCII so "Café" matches "Cafe" (inspired by Musify).
 pub fn fold_diacritics(input: &str) -> String {
     input
         .chars()
