@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::models::{StreamInfo, YouTubeSong};
+use crate::track::{StreamInfo, Track};
 
 const YT_MUSIC_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
@@ -37,11 +37,7 @@ impl InnerTube {
     }
 
     /// Searches YouTube Music for tracks matching `query`, returning up to `limit` songs.
-    pub async fn search_songs(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<YouTubeSong>, String> {
+    pub async fn search_songs(&self, query: &str, limit: usize) -> Result<Vec<Track>, String> {
         let body = json!({
             "context": {
                 "client": {
@@ -79,7 +75,7 @@ impl InnerTube {
         Ok(songs)
     }
 
-    fn extract_songs_from_node(&self, node: &Value, songs: &mut Vec<YouTubeSong>, limit: usize) {
+    fn extract_songs_from_node(&self, node: &Value, songs: &mut Vec<Track>, limit: usize) {
         if songs.len() >= limit {
             return;
         }
@@ -87,7 +83,7 @@ impl InnerTube {
         if let Value::Object(map) = node {
             if let Some(item) = map.get("musicResponsiveListItemRenderer") {
                 if let Some(song) = self.parse_list_item(item) {
-                    if !songs.iter().any(|s: &YouTubeSong| s.id == song.id) {
+                    if !songs.iter().any(|s: &Track| s.id == song.id) {
                         songs.push(song);
                         if songs.len() >= limit {
                             return;
@@ -112,7 +108,7 @@ impl InnerTube {
         }
     }
 
-    fn parse_list_item(&self, item: &Value) -> Option<YouTubeSong> {
+    fn parse_list_item(&self, item: &Value) -> Option<Track> {
         // Extract video ID from playlistItemData or navigationEndpoint
         let video_id = item
             .pointer("/playlistItemData/videoId")
@@ -188,7 +184,7 @@ impl InnerTube {
             .and_then(|u| u.as_str())
             .map(|s| s.to_string());
 
-        Some(YouTubeSong {
+        Some(Track {
             id: video_id.to_string(),
             title,
             artist,
@@ -196,6 +192,8 @@ impl InnerTube {
             year,
             duration,
             thumbnail,
+            high_bitrate: false,
+            stream_ref: None,
         })
     }
 
@@ -319,8 +317,10 @@ impl InnerTube {
                             url: url.to_string(),
                             bitrate_kbps: bitrate,
                             format,
-                            itag: target_itag as u32,
-                            user_agent: VISIONOS_USER_AGENT.to_string(),
+                            itag: Some(target_itag as u32),
+                            user_agent: Some(VISIONOS_USER_AGENT.to_string()),
+                            referer: None,
+                            ranged: true,
                         });
                     }
                 }
@@ -348,8 +348,10 @@ impl InnerTube {
                         url: url.to_string(),
                         bitrate_kbps: bitrate,
                         format,
-                        itag,
-                        user_agent: VISIONOS_USER_AGENT.to_string(),
+                        itag: Some(itag),
+                        user_agent: Some(VISIONOS_USER_AGENT.to_string()),
+                        referer: None,
+                        ranged: true,
                     });
                 }
             }
@@ -432,8 +434,10 @@ impl InnerTube {
             url,
             bitrate_kbps: 128,
             format,
-            itag: 140,
-            user_agent: WEB_USER_AGENT.to_string(),
+            itag: Some(140),
+            user_agent: Some(WEB_USER_AGENT.to_string()),
+            referer: None,
+            ranged: true,
         })
     }
 }

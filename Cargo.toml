@@ -1,11 +1,10 @@
 [package]
-name = "youtube-music"
+name = "hark-fetch"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
-description = "YouTube Music search, stream and download library and command-line tool"
+description = "Search, stream and download from YouTube Music or JioSaavn, from one command"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/omsingh02/youtube-music"
 readme = "README.md"
 publish = false
 
@@ -16,4 +15,4 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 mp4ameta = "0.12"
 dirs = "6.0"
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }

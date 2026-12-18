@@ -1,4 +1,4 @@
-use crate::models::YouTubeSong;
+use crate::track::Track;
 
 /// Folds common Latin accents to ASCII so "Café" matches "Cafe" (inspired by Musify).
 pub fn fold_diacritics(input: &str) -> String {
@@ -67,9 +67,9 @@ pub fn token_similarity(a: &str, b: &str) -> f32 {
     (matches as f32) / total
 }
 
-/// Evaluates a candidate YouTubeSong against the target title and artist.
+/// Evaluates a candidate Track against the target title and artist.
 /// Returns a score between 0.0 and 1.0.
-pub fn score_candidate(candidate: &YouTubeSong, target_title: &str, target_artist: &str) -> f32 {
+pub fn score_candidate(candidate: &Track, target_title: &str, target_artist: &str) -> f32 {
     let cand_title = candidate.clean_title();
     let cand_artist = candidate.clean_artist();
 
@@ -108,20 +108,25 @@ pub fn score_candidate(candidate: &YouTubeSong, target_title: &str, target_artis
         }
     }
 
+    // Small bonus when the catalog says a 320 kbps stream exists (JioSaavn only)
+    if candidate.high_bitrate {
+        score += 0.05;
+    }
+
     score.min(1.0)
 }
 
-/// Selects the best matching candidate from a list of YouTube songs.
+/// Selects the best matching candidate from a list of tracks.
 pub fn select_best_match(
-    candidates: Vec<YouTubeSong>,
+    candidates: Vec<Track>,
     target_title: &str,
     target_artist: &str,
-) -> Option<YouTubeSong> {
+) -> Option<Track> {
     if candidates.is_empty() {
         return None;
     }
 
-    let mut scored: Vec<(f32, YouTubeSong)> = candidates
+    let mut scored: Vec<(f32, Track)> = candidates
         .into_iter()
         .map(|c| {
             let s = score_candidate(&c, target_title, target_artist);
@@ -146,16 +151,12 @@ pub fn select_best_match(
 mod tests {
     use super::*;
 
-    fn make_song(title: &str, artist: &str) -> YouTubeSong {
-        YouTubeSong {
-            id: "test_id".into(),
-            title: title.into(),
-            artist: artist.into(),
-            album: Some(title.into()),
-            year: Some("2024".into()),
-            duration: Some("3:15".into()),
-            thumbnail: None,
-        }
+    fn make_song(title: &str, artist: &str) -> Track {
+        let mut t = Track::new("test_id", title, artist);
+        t.album = Some(title.into());
+        t.year = Some("2024".into());
+        t.duration = Some("3:15".into());
+        t
     }
 
     #[test]
@@ -185,5 +186,17 @@ mod tests {
         assert_eq!(fold_diacritics("Café Música Señor"), "Cafe Musica Senor");
         assert_eq!(normalize("Café Música"), "cafe musica");
         assert!(token_similarity("Café", "Cafe") > 0.99);
+    }
+
+    #[test]
+    fn high_bitrate_adds_a_small_bonus() {
+        let plain = make_song("Wavy", "Karan Aujla");
+        let mut hq = plain.clone();
+        hq.high_bitrate = true;
+
+        let a = score_candidate(&plain, "Wavy Night", "Karan Aujla");
+        let b = score_candidate(&hq, "Wavy Night", "Karan Aujla");
+        assert!(a < 0.9, "{a}");
+        assert!((b - a - 0.05).abs() < 1e-5, "{a} vs {b}");
     }
 }

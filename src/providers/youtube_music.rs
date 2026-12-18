@@ -1,43 +1,74 @@
-use serde::{Deserialize, Serialize};
+use reqwest::Client;
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct YouTubeSong {
-    pub id: String,
-    pub title: String,
-    pub artist: String,
-    pub album: Option<String>,
-    pub year: Option<String>,
-    pub duration: Option<String>,
-    pub thumbnail: Option<String>,
+use super::innertube::InnerTube;
+use super::{Provider, BROWSER_USER_AGENT};
+use crate::track::{StreamInfo, Track};
+
+/// YouTube Music, through the InnerTube endpoints its web app calls.
+#[derive(Clone)]
+pub struct YouTubeMusic {
+    client: Client,
+    innertube: InnerTube,
 }
 
-impl YouTubeSong {
-    pub fn new(id: impl Into<String>, title: impl Into<String>, artist: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            artist: artist.into(),
-            album: None,
-            year: None,
-            duration: None,
-            thumbnail: None,
+impl Default for YouTubeMusic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl YouTubeMusic {
+    pub fn new() -> Self {
+        let client = Client::builder()
+            .user_agent(BROWSER_USER_AGENT)
+            .build()
+            .unwrap_or_default();
+        let innertube = InnerTube::new(client.clone());
+        Self { client, innertube }
+    }
+}
+
+impl Provider for YouTubeMusic {
+    fn name(&self) -> &'static str {
+        "youtube-music"
+    }
+
+    /// Not `youtube-music`: this is the folder the tool wrote to before the merge, so existing libraries keep working.
+    fn dir_name(&self) -> &'static str {
+        "ShazamLive"
+    }
+
+    fn http(&self) -> &Client {
+        &self.client
+    }
+
+    async fn search(&self, query: &str, limit: usize) -> Result<Vec<Track>, String> {
+        self.innertube.search_songs(query, limit).await
+    }
+
+    async fn track_by_id(&self, video_id: &str) -> Result<Track, String> {
+        // Query search with exact video ID or title
+        let results = self.search(video_id, 5).await?;
+        if let Some(song) = results.into_iter().find(|s| s.id == video_id) {
+            return Ok(song);
         }
+
+        // Fallback default placeholder if search didn't index video ID directly
+        let mut track = Track::new(
+            video_id,
+            format!("YouTube Track ({})", video_id),
+            "YouTube Artist",
+        );
+        track.thumbnail = Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id));
+        Ok(track)
     }
 
-    pub fn clean_title(&self) -> String {
-        unescape_html(&self.title)
+    async fn stream(&self, track: &Track) -> Result<StreamInfo, String> {
+        self.innertube.get_stream_url(&track.id).await
     }
 
-    pub fn clean_artist(&self) -> String {
-        unescape_html(&self.artist)
-    }
-
-    pub fn clean_album(&self) -> Option<String> {
-        self.album.as_deref().map(unescape_html)
-    }
-
-    pub fn high_res_cover_url(&self) -> Option<String> {
-        self.thumbnail.as_ref().map(|url| {
+    fn cover_url(&self, track: &Track) -> Option<String> {
+        track.thumbnail.as_ref().map(|url| {
             // Google usercontent thumbnail transformation: replace resolution specifiers
             if url.contains("googleusercontent.com") {
                 if let Some(resized) = resize(url, is_width_height, "=w800-h800-l90-rj") {
@@ -54,10 +85,6 @@ impl YouTubeSong {
             }
             url.clone()
         })
-    }
-
-    pub fn watch_url(&self) -> String {
-        format!("https://music.youtube.com/watch?v={}", self.id)
     }
 }
 
@@ -92,37 +119,14 @@ fn resize(url: &str, is_spec: fn(&str) -> bool, replacement: &str) -> Option<Str
     Some(format!("{}{}{}", &url[..start], replacement, &url[end..]))
 }
 
-#[derive(Debug, Clone)]
-pub struct StreamInfo {
-    pub url: String,
-    pub bitrate_kbps: u32,
-    pub format: String,
-    pub itag: u32,
-    pub user_agent: String,
-}
-
-/// Decodes the common HTML entities (&quot;, &#039;, &amp;, ...) and trims the result.
-pub fn unescape_html(input: &str) -> String {
-    input
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
-        .trim()
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cover(url: &str) -> String {
-        let mut song = YouTubeSong::new("id", "t", "a");
+        let mut song = Track::new("id", "t", "a");
         song.thumbnail = Some(url.to_string());
-        song.high_res_cover_url().unwrap()
+        YouTubeMusic::new().cover_url(&song).unwrap()
     }
 
     #[test]
