@@ -52,7 +52,7 @@ impl From<JioSaavnSong> for Track {
     }
 }
 
-/// JioSaavn, through the same `api.php` its website calls.
+/// JioSaavn, through its undocumented `api.php` endpoint.
 #[derive(Clone)]
 pub struct JioSaavn {
     client: Client,

@@ -4,7 +4,7 @@ use super::innertube::InnerTube;
 use super::{Provider, BROWSER_USER_AGENT};
 use crate::track::{StreamInfo, Track};
 
-/// YouTube Music, through the InnerTube endpoints its web app calls.
+/// YouTube Music, through InnerTube, YouTube's undocumented internal API.
 #[derive(Clone)]
 pub struct YouTubeMusic {
     client: Client,
